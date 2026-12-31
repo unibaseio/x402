@@ -165,9 +165,14 @@ All three standard EVM schemes are registered on every enabled network:
 
 | Scheme | Model | Mechanism |
 |--------|-------|-----------|
-| `exact` | Fixed price per call | EIP-3009 `transferWithAuthorization` |
+| `exact` | Fixed price per call | EIP-3009 `transferWithAuthorization`, or Permit2 for tokens without it |
 | `upto` | Authorize a max, charge actual usage | Permit2 |
 | `batch-settlement` | Prepaid channel + off-chain vouchers (subscriptions) | Escrow contract + EIP-712 vouchers |
+
+With `exact`, USDC on Base and Ethereum is paid with EIP-3009. USDC on BSC, and UB on BSC and
+Base, do not support it: send `"extra": {"assetTransferMethod": "permit2"}` in the payment
+requirements. The payer approves the Permit2 contract for the token once and pays the gas of
+that one transaction; every payment after that is only a signature.
 
 Two keys drive it:
 - **`EVM_PRIVATE_KEY`** — the wallet that signs and broadcasts transactions (pays gas).
