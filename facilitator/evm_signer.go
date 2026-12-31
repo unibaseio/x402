@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
@@ -22,12 +22,16 @@ import (
 
 // facilitatorEvmSigner implements evmmech.FacilitatorEvmSigner using a local
 // ECDSA key and a JSON-RPC endpoint. In production, wrap a KMS/HSM here and
-// harden nonce management, gas estimation, and receipt polling.
+// harden gas estimation. Sending is in send.go.
 type facilitatorEvmSigner struct {
 	privateKey *ecdsa.PrivateKey
 	address    common.Address
 	client     *ethclient.Client
 	chainID    *big.Int
+
+	sendMu          sync.Mutex // held while a transaction is given a nonce and sent
+	nextNonce       uint64
+	nodeBehindSince time.Time
 }
 
 func newFacilitatorEvmSigner(privateKeyHex string, rpcURL string) (*facilitatorEvmSigner, error) {
@@ -162,27 +166,6 @@ func (s *facilitatorEvmSigner) WriteContract(
 	return s.SendTransaction(ctx, contractAddress, data)
 }
 
-func (s *facilitatorEvmSigner) SendTransaction(ctx context.Context, to string, data []byte) (string, error) {
-	nonce, err := s.client.PendingNonceAt(ctx, s.address)
-	if err != nil {
-		return "", fmt.Errorf("get nonce: %w", err)
-	}
-	gasPrice, err := s.client.SuggestGasPrice(ctx)
-	if err != nil {
-		return "", fmt.Errorf("suggest gas price: %w", err)
-	}
-	toAddr := common.HexToAddress(to)
-	tx := types.NewTransaction(nonce, toAddr, big.NewInt(0), 500000, gasPrice, data)
-	signedTx, err := types.SignTx(tx, types.LatestSignerForChainID(s.chainID), s.privateKey)
-	if err != nil {
-		return "", fmt.Errorf("sign tx: %w", err)
-	}
-	if err := s.client.SendTransaction(ctx, signedTx); err != nil {
-		return "", fmt.Errorf("send tx: %w", err)
-	}
-	return signedTx.Hash().Hex(), nil
-}
-
 func (s *facilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context, txHash string) (*evmmech.TransactionReceipt, error) {
 	hash := common.HexToHash(txHash)
 	for i := 0; i < 60; i++ {
@@ -196,10 +179,12 @@ func (s *facilitatorEvmSigner) WaitForTransactionReceipt(ctx context.Context, tx
 		}
 		select {
 		case <-ctx.Done():
+			markUnconfirmed(ctx, txHash)
 			return nil, ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
+	markUnconfirmed(ctx, txHash)
 	return nil, fmt.Errorf("transaction receipt not found")
 }
 

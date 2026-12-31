@@ -57,6 +57,8 @@ unibase-x402/
 ├── go.work                  # ties the three modules together for local dev
 ├── facilitator/             # x402 v2 facilitator service (GET /supported, POST /verify, POST /settle)
 │   ├── main.go              #   HTTP endpoints + scheme registration
+│   ├── send.go              #   gives each tx its nonce and sends it, one at a time per chain
+│   ├── settle.go            #   POST /settle, incl. the "pending" answer
 │   ├── evm_signer.go        #   submits deposit/claim/settle/refund txs (implements FacilitatorEvmSigner)
 │   └── authorizer.go        #   signs ClaimBatch/Refund EIP-712 messages (optional)
 ├── server/                  # resource server selling a metered "Unibase Pro" API
@@ -155,7 +157,7 @@ batch-settlement); every transition is authorized by the payer's signature.
 | `GET /stats` | Onchain settlement index: per network, tx count + per-asset total amount (base units; symbol/decimals auto-resolved). Live settles are read from their receipts; full history is backfilled from the chain via explorer `txlist` for the facilitator address (`EXPLORER_API_KEY` = Etherscan V2, or `EXPLORER_URL_<NAME>` e.g. Blockscout). Deduped by tx hash, persisted to `STATS_FILE`. `summary` gives per-network tx count and asset count; with `CMC_API_KEY` (CoinMarketCap, by contract address) it adds `totalUsd` over priced assets + `pricedAt`, and each asset gets `priceUsd`/`valueUsd`. Unlisted tokens are counted in `unpricedAssets`, never at face value. CORS-open. `PRICE_PEG_USD` values listed addresses at $1 (priceSource `peg`). |
 | `GET /supported` | Advertises schemes, networks, and (optional) `receiverAuthorizer`. |
 | `POST /verify` | Off-chain payload validation (signature / balance / channel state). No tx. |
-| `POST /settle` | Submits the onchain tx. |
+| `POST /settle` | Submits the onchain tx. Transactions are sent one at a time per chain, so payments settled at the same moment never share a nonce. If the tx is not mined within 60s the answer is `success: false` with `errorReason: "settlement_pending"` and the hash in `transaction`: it may still succeed, so check it on chain before paying again. |
 
 (`GET /discovery/*` from spec §8 is the optional Bazaar marketplace extension — not implemented.)
 
@@ -163,9 +165,14 @@ All three standard EVM schemes are registered on every enabled network:
 
 | Scheme | Model | Mechanism |
 |--------|-------|-----------|
-| `exact` | Fixed price per call | EIP-3009 `transferWithAuthorization` |
+| `exact` | Fixed price per call | EIP-3009 `transferWithAuthorization`, or Permit2 for tokens without it |
 | `upto` | Authorize a max, charge actual usage | Permit2 |
 | `batch-settlement` | Prepaid channel + off-chain vouchers (subscriptions) | Escrow contract + EIP-712 vouchers |
+
+With `exact`, USDC on Base and Ethereum is paid with EIP-3009. USDC on BSC, and UB on BSC and
+Base, do not support it: send `"extra": {"assetTransferMethod": "permit2"}` in the payment
+requirements. The payer approves the Permit2 contract for the token once and pays the gas of
+that one transaction; every payment after that is only a signature.
 
 Two keys drive it:
 - **`EVM_PRIVATE_KEY`** — the wallet that signs and broadcasts transactions (pays gas).
