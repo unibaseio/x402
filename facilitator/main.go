@@ -230,25 +230,8 @@ func main() {
 		writeJSON(w, http.StatusOK, result)
 	})
 
-	// POST /settle — submits the onchain transaction(s). For batch-settlement
-	// the resource server drives this via its ChannelManager (deposit on first
-	// request, then batched claim/settle, and refunds on cancellation).
-	mux.HandleFunc("POST /settle", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
-
-		payload, requirements, err := readVerifyBody(r)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		result, err := facilitator.Settle(ctx, payload, requirements)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errorMessage(err)})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	})
+	// POST /settle — submits the onchain transaction(s); see settle.go.
+	mux.HandleFunc("POST /settle", settleHandler(facilitator.Settle, settleTimeout))
 
 	fmt.Printf("Facilitator listening on http://localhost:%s\n", port)
 	fmt.Println("  GET  /health")
